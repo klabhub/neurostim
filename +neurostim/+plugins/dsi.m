@@ -30,8 +30,7 @@ classdef dsi < neurostim.plugin
         eventPacketType = uint8(5)
     end
 
-    properties (SetAccess = protected)
-        isRecording (1,1) logical = false
+    properties (SetAccess = protected)  
         filename (1,1) string = ""
         eventCodes = dictionary(...
                 ["GREETING", "DATA_START", "STOP", "MONTAGE", "REFERENCE", ...
@@ -52,7 +51,8 @@ classdef dsi < neurostim.plugin
 
     methods
         function o = dsi(c)
-            o = o@neurostim.plugin(c, 'dsi');            
+            o = o@neurostim.plugin(c, 'dsi');          
+            o.addProperty('isRecording', false);
         end
 
         function cleanup(o)
