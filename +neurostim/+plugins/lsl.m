@@ -5,6 +5,9 @@ classdef lsl <  neurostim.plugin
     %
     % Dependencies:
     %   The LSL Library :  https://github.com/labstreaminglayer/liblsl-Matlab
+    %           (Get the latest release unless you want to compile your own
+    %           binaries).
+    %
     %   The LSL Recorder App: https://github.com/labstreaminglayer/App-LabRecorder
     %
     % To read the .xdf output files:
