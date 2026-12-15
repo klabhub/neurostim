@@ -1,20 +1,28 @@
 classdef dsi < neurostim.plugin
     % Plugin for recording EEG with DSI-Streamer over TCP/IP.
     %
-    % DSI-Streamer must have its TCP/IP socket enabled.  The default ports
-    % match the DSI-Streamer defaults: server output 8944 and client input
-    % 8844.  The plugin sets the recording filename and starts recording in
+    % DSI-Streamer must have its TCP/IP socket enabled.  These ports follow
+    % DSI_report_events: serverOutputPort is the local MATLAB listener
+    % (8844), and clientInputPort is the remote DSI endpoint (8944).  The
+    % plugin sets the recording filename and starts recording in
     % beforeExperiment, and stops recording in afterExperiment.
-
+    %
+    % With DSI on a remote host, port forwarding seems to be necessary.
+    % netsh interface portproxy add v4tov4   listenaddress=127.0.0.1   listenport=8844  connectaddress=<MATLAB_IP>  connectport=8844
+    % BK - Dec 2026
     properties
         host (1,1) string = "127.0.0.1"
-        serverOutputPort (1,1) double = 8944
-        clientInputPort (1,1) double = 8844        
+        serverOutputPort (1,1) double = 8844  % Local MATLAB listener; DSI connects here.
+        clientInputPort (1,1) double = 8944   % Remote DSI endpoint; MATLAB connects here.
         connectTimeout (1,1) double = 120
         replyTimeout (1,1) double = 10
         fake (1,1) logical   = false
         reportEvents (1,1) logical = false
         warnToggleSocket (1,1) logical = true
+        % Optional drive mapping for the computer running DSI-Streamer.
+        % For example, ["Z:" "C:"] maps Z: in the Neurostim filename to C: for DSI-Streamer.
+        % while "c:\temp" uses that folder on the remote machine
+        folder (1,:) string = "";
     end
 
     properties (Constant, Access = private)
@@ -42,11 +50,7 @@ classdef dsi < neurostim.plugin
 
     methods
         function o = dsi(c)
-            o = o@neurostim.plugin(c, 'dsi');
-            % Optional drive mapping for the computer running DSI-Streamer.
-            % For example, {'Z:\\', 'C:\\'} maps Z:\\ in the Neurostim
-            % filename to C:\\ for DSI-Streamer.
-            o.addProperty('drive', {});
+            o = o@neurostim.plugin(c, 'dsi');            
         end
 
         function cleanup(o)
@@ -103,13 +107,20 @@ classdef dsi < neurostim.plugin
                 end
                 if ~streamReady
                     error('DSI:StreamNotReady', 'DSI-Streamer startup handshake failed.');
-                end
-                o.filename = o.cic.fullFile;
-                if ~isempty(o.drive)
+                end                
+                if numel(o.folder)==2
                     % Save to the same directory on a different drive when
                     % the Neurostim drive is not mounted on DSI-Streamer.
-                    o.filename = strrep(o.filename, o.drive{1}, o.drive{2});
+                    o.filename = strrep(o.cic.fullFile, o.folder(1), o.folder(2));
+                elseif o.folder ~=""
+                    % Write to a specific folder on the DSI host                    
+                    o.filename = fullfile(o.folder,c.file);
+                else
+                    o.filename = o.cic.fullFile;
                 end
+                % DSI assumes a .x is an extension and strips it. Replace
+                % with __
+                o.filename = strrep(o.filename,'.','__');
                 o.sendCommand("SETUP", [uint8(0), writeUint16(numel(unicode2native(o.filename, 'US-ASCII'))), ...
                     unicode2native(o.filename, 'US-ASCII')]);
                 o.waitForReply("SETUP");
@@ -154,7 +165,7 @@ classdef dsi < neurostim.plugin
             try
                 if o.isRecording
                     o.sendCommand("STOP", uint8([]));
-                    o.waitForReply("STOP");
+                    o.waitForReply("STOP",120); % Wait longer to allow export to complete
                     o.isRecording = false;
                     o.writeToFeed(sprintf('Stopped DSI recording: %s', o.filename));
                 end
@@ -217,22 +228,22 @@ classdef dsi < neurostim.plugin
                 o.closeConnections();
             end
 
-            o.writeToFeed(sprintf('Listening for DSI client input on port %d', o.clientInputPort));
-            o.commandListener = javaObject('java.net.ServerSocket', int32(o.clientInputPort));
+            o.writeToFeed(sprintf('Listening for DSI server output on port %d', o.serverOutputPort));
+            o.commandListener = javaObject('java.net.ServerSocket', int32(o.serverOutputPort));
             o.commandListener.setSoTimeout(int32(500));
 
             timer = tic;
             while isempty(o.dataClient) && toc(timer) < o.connectTimeout
                 try
-                    o.dataClient = tcpclient(o.host, o.serverOutputPort, 'Timeout', 10);
+                    o.dataClient = tcpclient(o.host, o.clientInputPort, 'Timeout', 10);
                 catch
                     pause(0.05);
                 end
             end
             if isempty(o.dataClient)
                 error('DSI:ConnectionTimeout', ...
-                    'Could not connect to DSI-Streamer Server Output at %s:%d.', ...
-                    o.host, o.serverOutputPort);
+                    'Could not connect to DSI-Streamer Client Input at %s:%d.', ...
+                    o.host, o.clientInputPort);
             end
 
             o.writeToFeed('Waiting for DSI-Streamer command connection');
@@ -249,7 +260,7 @@ classdef dsi < neurostim.plugin
             end
             if isempty(o.commandConnection)
                 error('DSI:ConnectionTimeout', ...
-                    'DSI-Streamer did not connect to local port %d.', o.clientInputPort);
+                    'DSI-Streamer did not connect to local port %d. (Check port-forwarding on the remote host)', o.serverOutputPort);
             end
             o.commandOutput = o.commandConnection.getOutputStream();
             o.commandListener.close();
@@ -295,13 +306,14 @@ classdef dsi < neurostim.plugin
                 o.replyTimeout);
         end
 
-        function waitForReply(o, expectedCode)   
+        function waitForReply(o, expectedCode,timeout)   
             arguments 
                 o (1,1) neurostim.plugins.dsi
-                expectedCode (1,1) string                
+                expectedCode (1,1) string             
+                timeout (1,1) double = o.replyTimeout;
             end
             timer = tic;
-            while toc(timer) < o.replyTimeout
+            while toc(timer) < timeout
                 if o.hasPacket()
                     data = o.readPacket();
                     if data(6) == o.eventPacketType
@@ -317,7 +329,7 @@ classdef dsi < neurostim.plugin
             end
             error('DSI:ReplyTimeout', ...
                 'No DSI confirmation for event code "%s" arrived within %.1f seconds.', ...
-                expectedCode, o.replyTimeout);
+                expectedCode, timeout);
         end
 
         function reportEventPacket(o, data)
