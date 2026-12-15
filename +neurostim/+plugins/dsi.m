@@ -233,16 +233,18 @@ classdef dsi < neurostim.plugin
                     ~isempty(o.dataClient)
                 o.closeConnections();
             end
-
+            
+            % Setup a socket to listen for the replies from DSI
             o.writeToFeed(sprintf('Listening for DSI server output on port %d', o.serverOutputPort));
             o.commandListener = javaObject('java.net.ServerSocket', int32(o.serverOutputPort));
             o.commandListener.setSoTimeout(int32(500));
-
+    
+            % Connect as a client to the DSI Server
             timer = tic;
             while isempty(o.dataClient) && toc(timer) < o.connectTimeout
                 o.checkConnectionCancellation();
                 try
-                    o.dataClient = tcpclient(o.host, o.serverOutputPort, 'Timeout', 0.25);
+                    o.dataClient = tcpclient(o.host, o.clientInputPort, 'Timeout', 0.25);
                 catch
                     o.checkConnectionCancellation();
                     pause(0.05);
