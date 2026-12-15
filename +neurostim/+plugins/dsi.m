@@ -38,6 +38,8 @@ classdef dsi < neurostim.plugin
         commandConnection = []
         commandOutput = []
         packetNumber = uint32(0)
+        connectionCancelFigure = []
+        connectionCancelRequested (1,1) logical = false
     end
 
     methods
@@ -52,6 +54,7 @@ classdef dsi < neurostim.plugin
         function cleanup(o)
             %CLEANUP Stop recording, if needed, and release DSI sockets.
             % Call this after interrupting an experiment with Ctrl+C.
+            o.stopConnectionCancellationListener();
             if o.fake
                 return
             end
@@ -85,6 +88,7 @@ classdef dsi < neurostim.plugin
             end
 
             try
+                o.startConnectionCancellationListener();
                 streamReady = false;
                 for connectionAttempt = 1:2
                     try
@@ -104,6 +108,7 @@ classdef dsi < neurostim.plugin
                 if ~streamReady
                     error('DSI:StreamNotReady', 'DSI-Streamer startup handshake failed.');
                 end
+                o.stopConnectionCancellationListener();
                 o.filename = o.cic.fullFile;
                 if ~isempty(o.drive)
                     % Save to the same directory on a different drive when
@@ -119,6 +124,7 @@ classdef dsi < neurostim.plugin
                 o.isRecording = true;
                 o.writeToFeed(sprintf('Started DSI recording: %s', o.filename));
             catch exception
+                o.stopConnectionCancellationListener();
                 o.closeConnections();
                 rethrow(exception);
             end
@@ -223,12 +229,16 @@ classdef dsi < neurostim.plugin
 
             timer = tic;
             while isempty(o.dataClient) && toc(timer) < o.connectTimeout
+                o.checkConnectionCancellation();
                 try
-                    o.dataClient = tcpclient(o.host, o.serverOutputPort, 'Timeout', 10);
+                    % Keep each attempt short so Esc remains responsive.
+                    o.dataClient = tcpclient(o.host, o.serverOutputPort, 'Timeout', 0.25);
                 catch
+                    o.checkConnectionCancellation();
                     pause(0.05);
                 end
             end
+            o.checkConnectionCancellation();
             if isempty(o.dataClient)
                 error('DSI:ConnectionTimeout', ...
                     'Could not connect to DSI-Streamer Server Output at %s:%d.', ...
@@ -238,6 +248,7 @@ classdef dsi < neurostim.plugin
             o.writeToFeed('Waiting for DSI-Streamer command connection');
             timer = tic;
             while isempty(o.commandConnection) && toc(timer) < o.connectTimeout
+                o.checkConnectionCancellation();
                 try
                     o.commandConnection = o.commandListener.accept();
                 catch exception
@@ -247,6 +258,7 @@ classdef dsi < neurostim.plugin
                 end
                 drawnow;
             end
+            o.checkConnectionCancellation();
             if isempty(o.commandConnection)
                 error('DSI:ConnectionTimeout', ...
                     'DSI-Streamer did not connect to local port %d.', o.clientInputPort);
@@ -424,6 +436,60 @@ classdef dsi < neurostim.plugin
             o.commandOutput = [];
             o.dataClient = [];
             o.isRecording = false;
+        end
+
+        function startConnectionCancellationListener(o)
+            o.connectionCancelRequested = false;
+            try
+                o.connectionCancelFigure = figure( ...
+                    'Name', 'DSI connection', ...
+                    'NumberTitle', 'off', ...
+                    'MenuBar', 'none', ...
+                    'ToolBar', 'none', ...
+                    'HandleVisibility', 'callback', ...
+                    'Position', [100 100 360 80], ...
+                    'WindowKeyPressFcn', @o.connectionKeyPress, ...
+                    'CloseRequestFcn', @o.cancelConnection);
+                uicontrol(o.connectionCancelFigure, ...
+                    'Style', 'text', ...
+                    'Units', 'normalized', ...
+                    'Position', [0 0 1 1], ...
+                    'String', 'Connecting to DSI-Streamer... Press Esc to cancel.', ...
+                    'FontSize', 11);
+                figure(o.connectionCancelFigure);
+                drawnow;
+            catch exception
+                o.connectionCancelFigure = [];
+                warning('DSI:CancelListenerWarning', ...
+                    'Could not create the DSI connection cancel window: %s', exception.message);
+            end
+        end
+
+        function stopConnectionCancellationListener(o)
+            if ~isempty(o.connectionCancelFigure) && isgraphics(o.connectionCancelFigure)
+                delete(o.connectionCancelFigure);
+            end
+            o.connectionCancelFigure = [];
+        end
+
+        function connectionKeyPress(o, ~, event)
+            if strcmpi(event.Key, 'escape')
+                o.connectionCancelRequested = true;
+            end
+        end
+
+        function cancelConnection(o, src, ~)
+            o.connectionCancelRequested = true;
+            delete(src);
+            o.connectionCancelFigure = [];
+        end
+
+        function checkConnectionCancellation(o)
+            drawnow;
+            if o.connectionCancelRequested
+                error('DSI:ConnectionCancelled', ...
+                    'DSI-Streamer connection attempt cancelled by the user.');
+            end
         end
     end
 end
