@@ -23,6 +23,7 @@ classdef dsi < neurostim.plugin
         % For example, ["Z:" "C:"] maps Z: in the Neurostim filename to C: for DSI-Streamer.
         % while "c:\temp" uses that folder on the remote machine
         folder (1,:) string = "";
+        triggerSyncCode (1,1) double = 1; % The code on the trigger line that represents the external (photodiode) trigger. Pin 1:4 = Code =[1 2 4 8]
     end
 
     properties (Constant, Access = private)
@@ -53,6 +54,7 @@ classdef dsi < neurostim.plugin
         function o = dsi(c)
             o = o@neurostim.plugin(c, 'dsi');          
             o.addProperty('isRecording', false);
+            o.addProperty('triggerTime', []); % stores the clocktime when the diode was triggered; see recordOnset
         end
 
         function cleanup(o)
@@ -503,6 +505,27 @@ classdef dsi < neurostim.plugin
                 error('DSI:ConnectionCancelled', ...
                     'DSI-Streamer connection attempt cancelled by the user.');
             end
+        end
+    end
+
+    methods (Static)
+         function logOnset(s,startTime)
+            % This function sets the time to indicate that a stimulus 
+            % just appeared on the screen (i.e. first frame flip)
+            % I use a static function to make the notation easier for the
+            % user, but by using CIC I nevertheless make use of the dsi
+            % object that is currently loaded.
+            % INPUT
+            % s =  stimulus
+            % startTime = flipTime in clocktime (i.e. not relative to the
+            % trial)
+            % EXAMPLE
+            % addDiodeFlasher(test,'onColor',250,'offColor',0,'size',0.02,'location','ne') ;
+            %  c.dsi.triggerCode = 1; %Diode is connected to pin 1
+            % test.onsetFunction  =@neurostim.plugins.dsi.logOnset;    
+            % Whenever the test stimulus turn on, it flashes the diode and
+            % calls this funciton, whcih sets the clocktime of the flash.
+            s.cic.dsi.triggerTime = startTime;
         end
     end
 end
